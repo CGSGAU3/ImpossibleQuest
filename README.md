@@ -29,6 +29,27 @@ python -m quest_bot
 
 Карта в `quest_bot/quest.json`.
 
+## Интеграционные тесты
+
+Отдельный набор находится в `tests/integration/`. Он реализует 15 сценариев
+IT-01–IT-15, включая 5 негативных. Варианты сценариев параметризованы.
+Тесты используют настоящие компоненты бота и временную файловую SQLite;
+Telegram API заменён заглушкой, часы и случайность управляются тестами.
+Токен Telegram и подключение к Telegram не нужны.
+
+```sh
+python -m pip install -r requirements-test.txt
+python -m pip install --no-deps .
+python -m pytest tests/integration -v
+```
+
+`python -m pytest -q` запускает все тесты. Чтобы запустить прежний набор
+без новых интеграционных сценариев, используйте `python -m pytest -m "not integration"`.
+
+[Описание сценариев, границ и настройки CI](tests/integration/README.md).
+GitHub Actions запускает интеграционные тесты при push и pull request
+на Python 3.11 и 3.13, сохраняя отчёты и журналы в артефактах прогона.
+
 ## Как работаем с задачами
 
 Используем GitHub Flow. [Задачи](https://github.com/CGSGAU3/ImpossibleQuest/issues)
