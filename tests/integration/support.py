@@ -1,6 +1,7 @@
 """Real application stack with an offline Telegram API and controlled time."""
 
 import asyncio
+import json
 import random
 from datetime import datetime, timezone
 from itertools import count
@@ -29,9 +30,15 @@ class Clock:
 
 
 class PredictableRandom(random.Random):
+    attack = 1
+
+    def __init__(self, seed):
+        super().__init__(seed)
+        self.attack_calls = []
+
     def randint(self, low, high):
-        # The first battle action hits, the other two miss.
-        return low
+        self.attack_calls.append((low, high))
+        return self.attack
 
 
 class TelegramStub(BaseSession):
@@ -76,14 +83,17 @@ class TelegramStub(BaseSession):
 
 class IntegrationBot:
     def __init__(self, path):
+        self.path = path
         self.url = f"sqlite+aiosqlite:///{path.as_posix()}"
+        self.quest_path = None
+        self.rules = Rules()
         self.clock = Clock()
         self.updates = count(1)
 
     async def open(self):
         self.store = Store(self.url, clock=self.clock)
         await self.store.init()
-        self.story = StoryEngine(load_content(), PredictableRandom(42), self.clock, Rules())
+        self.story = StoryEngine(load_content(self.quest_path), PredictableRandom(42), self.clock, self.rules)
         self.sessions = SessionManager(self.store, self.story)
         self.app = Application(self.sessions)
         self.api = TelegramStub()
@@ -117,6 +127,11 @@ class IntegrationBot:
     async def reopen(self):
         await self.close()
         await self.open()
+
+    async def use_content(self, content):
+        self.quest_path = self.path.with_suffix(".json")
+        self.quest_path.write_text(json.dumps(content, ensure_ascii=False), encoding="utf-8")
+        await self.reopen()
 
     def last(self, uid=1):
         return self.api.messages[uid]

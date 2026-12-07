@@ -30,4 +30,8 @@ quest_bot = ["quest.json"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-markers = ["integration: cross-component scenarios IT-01 through IT-15"]
+markers = [
+    "integration: cross-component scenarios from tests/integration/plan.json",
+    "scenario(id): integration scenario ID from the test plan",
+    "negative: negative integration scenario from the test plan",
+]

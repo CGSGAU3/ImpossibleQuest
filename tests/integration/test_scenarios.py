@@ -1,4 +1,4 @@
-"""Approved integration plan: IT-01..IT-15 (parameter variants share an ID)."""
+"""Integration plan v2: each scenario is linked to complete FS requirements."""
 
 import asyncio
 
@@ -11,28 +11,34 @@ from sqlalchemy.exc import OperationalError
 from quest_bot.bootstrap import Settings, WEBHOOK_PATH, create_webhook_app
 from quest_bot.storage import Checkpoint, OpenedEnding, Session
 
+from .expectations import assert_drunk_round, assert_scene_keyboard
 
 pytestmark = pytest.mark.integration
 
 
-async def test_it01_start_and_choice_are_delivered_and_saved(quest):
+@pytest.mark.scenario("IT-01")
+@pytest.mark.parametrize("transport", ["dispatcher", "webhook"])
+async def test_it01_start_and_choice_are_delivered_and_saved(quest, transport):
     """IT-01: Telegram update -> dispatcher -> application -> SQLite -> reply."""
-    await quest.command("/start@integration_bot")
+    if transport == "dispatcher":
+        await quest.command("/start@integration_bot")
+    else:
+        await start_via_webhook(quest)
     initial, endings = await quest.store.read(1)
     assert initial.scene == 1 and endings == set()
-    assert quest.last().text == quest.story.content.scenes[1].text
-    assert len(quest.buttons()) == 3
+    assert_scene_keyboard(quest, 1)
 
     await quest.click()
 
     state, _ = await quest.store.read(1)
     assert state.scene == 2 and state.revision == initial.revision + 1
     assert state.token != initial.token
-    assert quest.last().text == quest.story.content.scenes[2].text
+    assert_scene_keyboard(quest, 2)
     assert any(isinstance(call, AnswerCallbackQuery) for call in quest.api.calls)
     assert isinstance(quest.api.deliveries[-1], EditMessageText)
 
 
+@pytest.mark.scenario("IT-02")
 @pytest.mark.parametrize("meal,expected_flag,destination", [(0, False, 27), (1, True, 28)])
 async def test_it02_previous_choice_controls_persisted_branch(quest, meal, expected_flag, destination):
     """IT-02: a real meal choice changes a later conditional transition."""
@@ -51,6 +57,7 @@ async def test_it02_previous_choice_controls_persisted_branch(quest, meal, expec
     assert quest.story.content.scenes[destination].text in quest.last().text
 
 
+@pytest.mark.scenario("IT-03")
 async def test_it03_restart_requires_confirmation_and_preserves_endings(quest):
     """IT-03: request, cancel, then confirm a new playthrough."""
     await quest.seed(9, flags={"retained": True}, endings={2})
@@ -72,7 +79,9 @@ async def test_it03_restart_requires_confirmation_and_preserves_endings(quest):
     assert quest.last().text == quest.story.content.scenes[1].text
 
 
-async def test_it04_checkpoint_restores_scene_and_flags_and_is_replaced(quest):
+@pytest.mark.scenario("IT-04")
+@pytest.mark.parametrize("mode", ["battle", "lost", "drunk", "ending"])
+async def test_it04_checkpoint_restores_scene_and_flags_and_is_replaced(quest, mode):
     """IT-04: one checkpoint per user; loading never rolls back endings."""
     await quest.seed(9, endings={2})
     await quest.command("/start")
@@ -95,8 +104,10 @@ async def test_it04_checkpoint_restores_scene_and_flags_and_is_replaced(quest):
     assert quest.last().text == quest.story.content.scenes[17].text
     async with quest.store.session() as db:
         assert await db.scalar(select(func.count()).select_from(Checkpoint)) == 1
+    await restricted_checkpoints_preserve_data(quest, mode)
 
 
+@pytest.mark.scenario("IT-05")
 @pytest.mark.parametrize("mode", ["ordinary", "battle", "lost", "wait"])
 async def test_it05_fresh_stack_resumes_file_database(quest, mode):
     """IT-05: reconstruct every component, retaining mode and absolute deadline."""
@@ -128,6 +139,7 @@ async def test_it05_fresh_stack_resumes_file_database(quest, mode):
         assert quest.story.content.scenes[after.scene].text.replace("{}", "6") in quest.last().text
 
 
+@pytest.mark.scenario("IT-06")
 async def test_it06_ending_is_unique_and_keeps_first_opened_time(quest):
     """IT-06: first-unlock banner, catalog, replay, and durable uniqueness."""
     await quest.seed(7)
@@ -152,23 +164,36 @@ async def test_it06_ending_is_unique_and_keeps_first_opened_time(quest):
         assert (await db.get(OpenedEnding, (1, 2))).opened_at == first_opened
 
 
-@pytest.mark.parametrize("action,rounds,destination", [(0, 7, 58), (1, 10, 57)])
-async def test_it07_battle_finishes_and_saves_outcome(quest, action, rounds, destination):
+@pytest.mark.scenario("IT-07")
+@pytest.mark.parametrize("attack", [1, 2, 3])
+@pytest.mark.parametrize("action", [0, 1, 2])
+async def test_it07_battle_finishes_and_saves_outcome(quest, action, attack):
     """IT-07: deterministic hit/miss paths through the full battle lifecycle."""
     await quest.seed(53)
+    quest.story.rng.attack = attack
+    hit = action + 1 == attack
+    rounds, destination = (7, 58) if hit else (10, 57)
     await quest.command("/start")
     await quest.click()
     initial, _ = await quest.store.read(1)
     assert initial.scene == 54
     assert initial.battle["hp"] == 10 and initial.battle["ehp"] == 7
+    assert_scene_keyboard(quest, 54, text=quest.story.content.scenes[54].text.replace("{}", "7"))
+    assert len(quest.buttons()) == 3
     for turn in range(rounds):
         await quest.click(action)
         state, _ = await quest.store.read(1)
         if turn < rounds - 1:
-            remaining = (7 if action == 0 else 10) - turn - 1
-            assert state.battle["ehp" if action == 0 else "hp"] == remaining
-            assert "{}" not in quest.last().text
-            assert str(remaining) in quest.last().text
+            remaining = (7 if hit else 10) - turn - 1
+            assert state.battle["ehp"] == (remaining if hit else 7)
+            assert state.battle["hp"] == (10 if hit else remaining)
+            expected_scene = 56 if hit else 55
+            assert state.scene == expected_scene
+            assert quest.last().text == quest.story.content.scenes[expected_scene].text.replace("{}", str(remaining))
+            assert [b.callback_data.split(":")[1:] for b in quest.buttons()] == [
+                ["choice", "0"], ["choice", "1"], ["choice", "2"],
+            ]
+    assert quest.story.rng.attack_calls == [(1, 3)] * rounds
     assert state.scene == destination and state.battle is None
     assert quest.story.content.scenes[destination].text in quest.last().text
     async with quest.store.session() as db:
@@ -176,6 +201,7 @@ async def test_it07_battle_finishes_and_saves_outcome(quest, action, rounds, des
         assert not row.battle_active and row.player_hp is None and row.enemy_hp is None
 
 
+@pytest.mark.scenario("IT-08")
 async def test_it08_drunk_preparation_shuffle_and_three_rounds(quest):
     """IT-08: preparation, timed shuffling, preserved input, and victory."""
     await quest.seed(118)
@@ -184,7 +210,7 @@ async def test_it08_drunk_preparation_shuffle_and_three_rounds(quest):
         await quest.click()
         assert len(quest.buttons()) == remaining
     await quest.click()
-    assert "Раунд 1/3" in quest.last().text
+    assert_drunk_round(quest, 0)
     await quest.click(label="К")
     before, _ = await quest.store.read(1)
     letters_before = [button.text for button in quest.buttons()]
@@ -197,13 +223,16 @@ async def test_it08_drunk_preparation_shuffle_and_three_rounds(quest):
     assert sorted(button.text for button in quest.buttons()) == sorted(letters_before)
     assert [button.text for button in quest.buttons()] != letters_before
     assert "Собрано: К" in quest.last().text
-    for letter in "ОТВОДААРГОН":
-        await quest.click(label=letter)
+    for round_index, word in enumerate(["ОТ", "ВОДА", "АРГОН"]):
+        assert_drunk_round(quest, round_index)
+        for letter in word:
+            await quest.click(label=letter)
     state, _ = await quest.store.read(1)
     assert state.scene == 124 and state.game is None
     assert quest.story.content.scenes[124].text in quest.last().text
 
 
+@pytest.mark.scenario("IT-09")
 @pytest.mark.parametrize("death,destination", [(False, 98), (True, 85)])
 async def test_it09_lost_correct_code_respects_previous_flag(quest, death, destination):
     """IT-09: enter a code from displayed buttons before the saved deadline."""
@@ -212,6 +241,9 @@ async def test_it09_lost_correct_code_respects_previous_flag(quest, death, desti
     await quest.click()
     started, _ = await quest.store.read(1)
     assert started.game["deadline"] == quest.clock.now + 60
+    assert quest.last().text == "Введите код. Осталось: 60 сек.\nВведено: "
+    assert {button.text for button in quest.buttons()} == {"4", "8", "15", "16", "23", "42"}
+    assert all(b.callback_data.split(":")[1] == "game" for b in quest.buttons())
     code = [4, 8, 15, 16, 23, 42]
     for index, number in enumerate(code):
         if index == len(code) - 1:
@@ -221,13 +253,15 @@ async def test_it09_lost_correct_code_respects_previous_flag(quest, death, desti
         if index < len(code) - 1:
             assert state.game["entered"] == code[:index + 1]
             assert state.game["deadline"] == started.game["deadline"]
+            assert quest.last().text.endswith("Введено: " + " ".join(map(str, code[:index + 1])))
     assert state.scene == destination and state.game is None
     assert state.flags["death_after_lost"] is death
     assert quest.last().text == quest.story.content.scenes[destination].text
 
 
-async def test_it10_wait_timer_delivers_ending_at_deadline(quest):
-    """IT-10: the background task opens ending #12 without a player action."""
+@pytest.mark.scenario("IT-25")
+async def test_it25_wait_timer_delivers_ending_at_deadline(quest):
+    """IT-25: the background task registers and delivers ending #12."""
     await quest.seed(44)
     await quest.command("/start")
     await quest.click()
@@ -252,6 +286,7 @@ async def test_it10_wait_timer_delivers_ending_at_deadline(quest):
     assert 1 not in quest.timers.tasks and 1 not in quest.timers.messages
 
 
+@pytest.mark.scenario("IT-11")
 async def test_it11_replayed_concurrent_and_invalid_callbacks_are_rejected(quest):
     """IT-11 (negative): the same choice cannot advance a session twice."""
     await quest.command("/start")
@@ -278,11 +313,8 @@ async def test_it11_replayed_concurrent_and_invalid_callbacks_are_rejected(quest
     assert (await quest.store.read(2))[0] == other
 
 
-@pytest.mark.parametrize("mode", ["battle", "lost", "drunk", "ending"])
-async def test_it12_restricted_checkpoints_do_not_change_saved_data(quest, mode):
-    """IT-12 (negative): invalid save/load preserve both session and checkpoint."""
-    await quest.command("/start")
-    await quest.command("/save")
+async def restricted_checkpoints_preserve_data(quest, mode):
+    """Additional HLD check inside the complete save/load scenario IT-04."""
     checkpoint = await quest.store.checkpoint(1)
     await quest.seed({"battle": 53, "lost": 83, "drunk": 118, "ending": 5}[mode])
     await quest.command("/start")
@@ -297,21 +329,28 @@ async def test_it12_restricted_checkpoints_do_not_change_saved_data(quest, mode)
         assert await quest.store.checkpoint(1) == checkpoint
 
 
-async def test_it13_storage_outage_keeps_progress_then_recovers(quest, monkeypatch):
+@pytest.mark.scenario("IT-13")
+@pytest.mark.parametrize("operation", ["write", "read"])
+async def test_it13_storage_outage_keeps_progress_then_recovers(quest, monkeypatch, operation):
     """IT-13 (negative): only the failing persistence operation is replaced."""
     await quest.seed(1, endings={2})
     await quest.command("/start")
     durable, _ = await quest.store.read(1)
+    read = quest.store.read
 
     async def unavailable(*args, **kwargs):
         raise OperationalError("write", {}, OSError("simulated disk outage"))
 
     with monkeypatch.context() as outage:
-        outage.setattr(quest.store, "write", unavailable)
+        outage.setattr(quest.store, operation, unavailable)
+        if operation == "read":
+            quest.sessions.states.clear()
+            quest.sessions.endings.clear()
+            await quest.command("/start")
         await quest.click()
         assert "Хранилище недоступно" in quest.last().text
         assert quest.sessions.states[1].scene == 2 and 1 in quest.sessions.degraded
-        assert (await quest.store.read(1))[0] == durable
+        assert (await read(1))[0] == durable
         for command in ["/save", "/load"]:
             await quest.command(command)
             assert "Хранилище недоступно" in quest.last().text
@@ -327,18 +366,23 @@ async def test_it13_storage_outage_keeps_progress_then_recovers(quest, monkeypat
     assert (await quest.store.read(1))[0].scene == 2
 
 
-@pytest.mark.parametrize("outcome", ["win", "timeout"])
+@pytest.mark.scenario("IT-14")
+@pytest.mark.parametrize("outcome", ["win", "wrong", "timeout"])
 async def test_it14_failed_final_delivery_is_retried_without_replaying_game(quest, outcome):
     """IT-14 (negative): durable completion survives a Telegram network error."""
     await quest.seed(83)
     await quest.command("/start")
     await quest.click()
+    started, _ = await quest.store.read(1)
+    assert started.game["deadline"] == quest.clock.now + 60
     for number in [4, 8, 15, 16, 23]:
         await quest.click(label=str(number))
     sent = len(quest.api.deliveries)
     quest.api.fail_delivery = True
     if outcome == "win":
         await quest.click(label="42")
+    elif outcome == "wrong":
+        await quest.click(label="4")
     else:
         state, _ = await quest.store.read(1)
         quest.clock.now = state.game["deadline"]
@@ -362,8 +406,8 @@ async def test_it14_failed_final_delivery_is_retried_without_replaying_game(ques
         assert await db.scalar(select(func.count()).select_from(OpenedEnding)) == len(endings)
 
 
-async def test_it15_webhook_checks_secret_before_dispatching(quest):
-    """IT-15 (negative): real HTTP -> webhook auth -> dispatcher -> DB -> reply."""
+async def start_via_webhook(quest):
+    """HTTP transport and auth checks within the new-user scenario IT-01."""
     settings = Settings("unused", webhook_secret="integration-secret")
     server = create_webhook_app(quest.dp, quest.bot, settings)
     update = quest.message_update("/start").model_dump(mode="json", exclude_none=True)

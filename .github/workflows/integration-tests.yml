@@ -33,7 +33,7 @@ jobs:
           python -m pip install -r requirements-test.txt
           python -m pip install --no-deps .
           python -m pip check
-      - name: Run integration scenarios IT-01 through IT-15
+      - name: Run integration test plan
         run: |
           mkdir -p reports
           python -m pytest tests/integration -v --junitxml=reports/integration.xml --log-file=reports/integration.log --log-file-level=INFO
