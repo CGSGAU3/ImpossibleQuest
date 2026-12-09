@@ -126,7 +126,7 @@ async def test_st06_restricted_save_load_keep_the_checkpoint(eoe_bot, mode):
         if mode == "battle":
             assert unchanged.raw_text == before.raw_text
         elif mode == "lost":
-            assert unchanged.raw_text.endswith("Введено: ")
+            assert unchanged.raw_text.rstrip().endswith("Введено:")
         else:
             assert unchanged.raw_text == before.raw_text
     if mode == "battle":
@@ -197,7 +197,7 @@ async def test_st09_drunk_three_rounds_shuffle_and_wrong_letter(eoe_bot):
                 await player.click(
                     label=letter,
                     predicate=lambda m, n=round_number + 1: (
-                        f"Раунд {n}/3\n" in m.raw_text and m.raw_text.endswith("Собрано: ")
+                        f"Раунд {n}/3\n" in m.raw_text and m.raw_text.rstrip().endswith("Собрано:")
                     ),
                 )
                 assert_drunk(await player.refresh(), round_number + 1, "")
@@ -345,7 +345,7 @@ async def test_st15_old_callback_and_unknown_command_preserve_scene(eoe_bot):
 
 async def enter_lost(player):
     result = await player.click(number=1, predicate=lambda m: m.raw_text.startswith("Введите код."))
-    assert result.raw_text.endswith("Введено: ")
+    assert result.raw_text.rstrip().endswith("Введено:")
     assert {b.text for b in buttons(result)} == {"4", "8", "15", "16", "23", "42"}
     return result
 
@@ -356,10 +356,11 @@ def assert_drunk(message, round_number, prefix):
         "Самое распространенное вещество на земле",
         "18-ый элемент периодической таблицы",
     ]
-    assert message.raw_text == (
+    # Telegram trims trailing spaces, including the separator after an empty word.
+    assert message.raw_text.rstrip() == (
         f"Пьяное Поле Чудес. Раунд {round_number}/3\n"
         f"{definitions[round_number - 1]}\nСобрано: {prefix}"
-    )
+    ).rstrip()
     assert sorted(b.text for b in buttons(message)) == sorted("КОТВДАРГН")
 
 

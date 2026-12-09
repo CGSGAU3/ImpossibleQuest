@@ -82,10 +82,11 @@ async def test_driver_callback_ack_is_not_mistaken_for_the_edited_game(driver):
     assert result.raw_text == "destination"
 
 
-async def test_lost_entry_accepts_the_real_shuffled_keyboard():
+@pytest.mark.parametrize("trailing", ["", " "], ids=["telegram-trimmed", "untrimmed"])
+async def test_lost_entry_accepts_the_real_shuffled_keyboard(trailing):
     from eoe.test_scenarios import enter_lost
 
-    shuffled = message(1, "Введите код. Осталось: 59 сек.\nВведено: ",
+    shuffled = message(1, "Введите код. Осталось: 59 сек.\nВведено:" + trailing,
                        ["42", "15", "4", "23", "8", "16"])
 
     class Client:
@@ -94,6 +95,68 @@ async def test_lost_entry_accepts_the_real_shuffled_keyboard():
             return shuffled
 
     assert await enter_lost(Client()) is shuffled
+
+
+@pytest.mark.parametrize("trailing", ["", " "], ids=["telegram-trimmed", "untrimmed"])
+def test_drunk_empty_word_accepts_telegram_trimming(trailing):
+    from eoe.test_scenarios import assert_drunk
+
+    view = message(1, "Пьяное Поле Чудес. Раунд 1/3\nЛюбитель ловить мышей\nСобрано:" + trailing,
+                   list("НГРАДВТОК"))
+    assert_drunk(view, 1, "")
+    with pytest.raises(AssertionError):
+        assert_drunk(view, 1, "К")
+
+
+async def test_drunk_click_retries_a_rejected_stale_button_by_its_label(driver):
+    text = "Пьяное Поле Чудес. Раунд 1/3\nЛюбитель ловить мышей\nСобрано: "
+    initial = message(1, text, ["К", "О"])
+    shuffled = message(1, text, ["О", "К"])
+    shuffled.buttons[1][0].data = b"new:game:K"
+    current = initial
+    driver.current = initial
+    called = []
+
+    class Client:
+        async def get_messages(self, peer, ids):
+            return current
+
+    async def callback(old, data):
+        nonlocal current
+        called.append(data)
+        if len(called) == 1:
+            current = shuffled
+            await driver.observe(SimpleNamespace(message=shuffled))
+            return SimpleNamespace(message="Эта кнопка устарела. Нажми /start")
+        current = message(1, text + "К", ["О", "К"])
+        await driver.observe(SimpleNamespace(message=current))
+        return SimpleNamespace(message=None)
+
+    driver.client = Client()
+    driver.callback = callback
+    result = await driver.click(label="К", predicate=lambda m: m.raw_text.endswith("Собрано: К"))
+    assert result.raw_text.endswith("Собрано: К")
+    assert called == ["К".encode(), b"new:game:K"]
+
+
+async def test_normal_scene_stale_rejection_is_never_retried(driver):
+    initial = message(1, "Обычная сцена", ["go"])
+    driver.current = initial
+    called = []
+
+    class Client:
+        async def get_messages(self, peer, ids):
+            return initial
+
+    async def callback(old, data):
+        called.append(data)
+        return SimpleNamespace(message="Эта кнопка устарела. Нажми /start")
+
+    driver.client = Client()
+    driver.callback = callback
+    with pytest.raises(AssertionError, match="устарела"):
+        await driver.click(label="go")
+    assert len(called) == 1
 
 
 def test_artifact_journal_redacts_exact_secrets_and_tokens(tmp_path):

@@ -240,7 +240,10 @@ class Player:
         self.serial += 1
         self.messages[message.id] = message
         self.records.append((self.serial, message))
-        self.journal.write(f"{self.role} <- {message.raw_text}")
+        self.journal.write(f"{self.role} <- " + json.dumps({
+            "text": message.raw_text,
+            "buttons": [button.text for button in buttons(message)],
+        }, ensure_ascii=False))
         self.changed.set()
 
     async def pace(self):
@@ -295,26 +298,48 @@ class Player:
         ))
 
     async def click(self, *, number=None, label=None, predicate=None, timeout=35):
-        await self.pace()
-        message = await self.refresh()
-        choices = buttons(message)
-        if label is not None:
-            found = [button for button in choices if button.text == label]
-            assert len(found) == 1, f"Expected one button {label!r}, got {[b.text for b in choices]}"
-            button = found[0]
-        else:
-            assert number is not None and 1 <= number <= len(choices)
-            button = choices[number - 1]
-        before = signature(message)
-        mark = self.serial
-        self.journal.write(f"{self.role} -> click {button.text}")
-        answer = await self.callback(message, button.data)
-        assert not answer.message, f"Unexpected callback rejection: {answer.message}"
-        return await self.wait(
-            lambda response: signature(response) != before
-            and (predicate(response) if predicate else True),
-            after=mark, timeout=timeout,
-        )
+        for attempt in range(4):
+            await self.pace()
+            message = await self.refresh()
+            choices = buttons(message)
+            if label is not None:
+                found = [button for button in choices if button.text == label]
+                assert len(found) == 1, f"Expected one button {label!r}, got {[b.text for b in choices]}"
+                button = found[0]
+            else:
+                assert number is not None and 1 <= number <= len(choices)
+                button = choices[number - 1]
+            before = signature(message)
+            mark = self.serial
+            self.journal.write(f"{self.role} -> click {button.text} (attempt {attempt + 1})")
+            answer = await self.callback(message, button.data)
+            if answer.message:
+                shuffled_during_click = (
+                    label is not None
+                    and message.raw_text.startswith("Пьяное Поле Чудес.")
+                    and "устарела" in answer.message
+                )
+                if not shuffled_during_click or attempt == 3:
+                    raise AssertionError(f"Unexpected callback rejection: {answer.message}")
+                latest = await self.refresh()
+                if signature(latest) == before:
+                    latest = await self.wait(
+                        lambda m: m.id == message.id and signature(m) != before,
+                        after=mark, timeout=5,
+                    )
+                # Retry only an explicitly REJECTED click after a keyboard update.
+                # An accepted letter, a round transition or another error is never replayed.
+                assert latest.raw_text == message.raw_text, "Drunk input changed during a rejected click"
+                assert sorted(b.text for b in buttons(latest)) == sorted(b.text for b in choices)
+                assert next(b.data for b in buttons(latest) if b.text == label) != button.data
+                self.journal.write(f"{self.role}: refresh shuffled keyboard and retry the same letter")
+                continue
+            return await self.wait(
+                lambda response: signature(response) != before
+                and (predicate(response) if predicate else True),
+                after=mark, timeout=timeout,
+            )
+        raise AssertionError("Could not select an up-to-date Drunk button")
 
     async def choose_scene(self, scene_id, *, number=None, label=None):
         message = await self.click(
