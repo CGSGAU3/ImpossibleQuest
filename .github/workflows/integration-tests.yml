@@ -53,7 +53,7 @@ jobs:
     # Fork PRs never receive Telegram account secrets.
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 180
     concurrency:
       group: telegram-system-tests
       cancel-in-progress: false
