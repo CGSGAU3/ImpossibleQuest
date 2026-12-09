@@ -233,3 +233,4 @@ __marimo__/
 *.sqlite3-wal
 *.sqlite3-journal
 .env.*
+reports/
