@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from eoe.support import Credentials, Journal, Player, REQUIRED_SECRETS
+from eoe.support import CallbackDataInvalid, Credentials, Journal, Player, REQUIRED_SECRETS
 
 
 def message(mid, text, labels=()):
@@ -18,7 +18,7 @@ def message(mid, text, labels=()):
 @pytest.fixture
 def driver(tmp_path):
     return Player(None, None, "player1", Journal(tmp_path / "driver.log", ["secret-value"]),
-                  action_interval=0)
+                  action_interval=0, readback_interval=0.01)
 
 
 async def test_driver_ignores_historical_messages_and_handles_edits(driver):
@@ -82,6 +82,93 @@ async def test_driver_callback_ack_is_not_mistaken_for_the_edited_game(driver):
     assert result.raw_text == "destination"
 
 
+async def test_click_recovers_a_delivered_edit_without_a_push_event(driver):
+    initial = message(101, "loaded checkpoint", ["sleep"])
+    destination = message(101, "destination", ["next"])
+    driver.current = initial
+    stored = initial
+    calls = []
+
+    class Client:
+        async def get_messages(self, peer, ids):
+            assert ids == initial.id
+            return stored
+
+    async def callback(old, data):
+        nonlocal stored
+        calls.append(data)
+        stored = destination  # Telegram stores the edit; no MessageEdited arrives.
+        return SimpleNamespace(message=None)
+
+    driver.client = Client()
+    driver.callback = callback
+    result = await driver.click(number=1, predicate=lambda m: m.raw_text == "destination")
+    assert result is destination and driver.current is destination
+    assert calls == [b"sleep"]
+    assert '"source": "readback"' in driver.journal.path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("server_text", ["loaded checkpoint", "wrong destination"])
+async def test_readback_cannot_hide_a_missing_or_wrong_scene(driver, server_text):
+    initial = message(101, "loaded checkpoint", ["sleep"])
+    driver.current = initial
+    stored = initial
+    calls = []
+
+    class Client:
+        async def get_messages(self, peer, ids):
+            return stored
+
+    async def callback(old, data):
+        nonlocal stored
+        calls.append(data)
+        stored = message(101, server_text, ["sleep"])
+        return SimpleNamespace(message=None)
+
+    driver.client = Client()
+    driver.callback = callback
+    with pytest.raises(AssertionError, match="timed out") as error:
+        await driver.click(number=1, predicate=lambda m: m.raw_text == "destination", timeout=0.04)
+    assert server_text in str(error.value)
+    assert calls == [b"sleep"]
+
+
+async def test_click_uses_no_extra_reads_when_the_push_event_arrives(driver):
+    initial = message(101, "scene", ["go"])
+    driver.current = initial
+    reads = []
+
+    class Client:
+        async def get_messages(self, peer, ids):
+            reads.append(ids)
+            return initial
+
+    async def callback(old, data):
+        await driver.observe(SimpleNamespace(message=message(101, "destination", ["next"])))
+        return SimpleNamespace(message=None)
+
+    driver.client = Client()
+    driver.callback = callback
+    await driver.click(number=1, predicate=lambda m: m.raw_text == "destination")
+    assert reads == [101]  # Only the normal pre-click keyboard refresh.
+
+
+async def test_readback_does_not_treat_an_unchanged_snapshot_as_a_new_update(driver):
+    initial = message(101, "scene", ["go"])
+    await driver.observe(SimpleNamespace(message=initial))
+    driver.current = initial
+    mark = driver.serial
+
+    class Client:
+        async def get_messages(self, peer, ids):
+            return initial
+
+    driver.client = Client()
+    with pytest.raises(AssertionError, match="timed out"):
+        await driver.wait(lambda m: True, after=mark, timeout=0.03, read_message_id=101)
+    assert driver.serial == mark
+
+
 @pytest.mark.parametrize("trailing", ["", " "], ids=["telegram-trimmed", "untrimmed"])
 async def test_lost_entry_accepts_the_real_shuffled_keyboard(trailing):
     from eoe.test_scenarios import enter_lost
@@ -108,7 +195,8 @@ def test_drunk_empty_word_accepts_telegram_trimming(trailing):
         assert_drunk(view, 1, "К")
 
 
-async def test_drunk_click_retries_a_rejected_stale_button_by_its_label(driver):
+@pytest.mark.parametrize("rejection", ["bot", "telegram"])
+async def test_drunk_click_retries_a_rejected_stale_button_by_its_label(driver, rejection):
     text = "Пьяное Поле Чудес. Раунд 1/3\nЛюбитель ловить мышей\nСобрано: "
     initial = message(1, text, ["К", "О"])
     shuffled = message(1, text, ["О", "К"])
@@ -127,6 +215,8 @@ async def test_drunk_click_retries_a_rejected_stale_button_by_its_label(driver):
         if len(called) == 1:
             current = shuffled
             await driver.observe(SimpleNamespace(message=shuffled))
+            if rejection == "telegram":
+                raise CallbackDataInvalid("DATA_INVALID")
             return SimpleNamespace(message="Эта кнопка устарела. Нажми /start")
         current = message(1, text + "К", ["О", "К"])
         await driver.observe(SimpleNamespace(message=current))
@@ -139,7 +229,8 @@ async def test_drunk_click_retries_a_rejected_stale_button_by_its_label(driver):
     assert called == ["К".encode(), b"new:game:K"]
 
 
-async def test_normal_scene_stale_rejection_is_never_retried(driver):
+@pytest.mark.parametrize("rejection", ["bot", "telegram"])
+async def test_normal_scene_stale_rejection_is_never_retried(driver, rejection):
     initial = message(1, "Обычная сцена", ["go"])
     driver.current = initial
     called = []
@@ -150,13 +241,73 @@ async def test_normal_scene_stale_rejection_is_never_retried(driver):
 
     async def callback(old, data):
         called.append(data)
+        if rejection == "telegram":
+            raise CallbackDataInvalid("DATA_INVALID")
         return SimpleNamespace(message="Эта кнопка устарела. Нажми /start")
 
     driver.client = Client()
     driver.callback = callback
-    with pytest.raises(AssertionError, match="устарела"):
+    error, match = (CallbackDataInvalid, "DATA_INVALID") if rejection == "telegram" else (
+        AssertionError, "устарела",
+    )
+    with pytest.raises(error, match=match):
         await driver.click(label="go")
     assert len(called) == 1
+
+
+@pytest.mark.parametrize("change,match", [
+    ("word", "input changed"), ("round", "input changed"),
+    ("token-unchanged", "data did not change"),
+])
+async def test_drunk_data_invalid_is_not_replayed_after_other_state_changes(driver, change, match):
+    text = "Пьяное Поле Чудес. Раунд 1/3\nЛюбитель ловить мышей\nСобрано:"
+    initial = message(101, text, ["К", "О"])
+    driver.current = initial
+    stored = initial
+    calls = []
+
+    class Client:
+        async def get_messages(self, peer, ids):
+            return stored
+
+    async def callback(old, data):
+        nonlocal stored
+        calls.append(data)
+        updated_text = text + " К" if change == "word" else text.replace("1/3", "2/3")
+        if change == "token-unchanged":
+            updated_text = text
+        stored = message(101, updated_text, ["О", "К"])
+        raise CallbackDataInvalid("DATA_INVALID")
+
+    driver.client = Client()
+    driver.callback = callback
+    with pytest.raises(AssertionError, match=match):
+        await driver.click(label="К")
+    assert len(calls) == 1
+
+
+async def test_drunk_shuffle_retries_are_bounded(driver):
+    text = "Пьяное Поле Чудес. Раунд 1/3\nЛюбитель ловить мышей\nСобрано:"
+    stored = message(101, text, ["К", "О"])
+    driver.current = stored
+    calls = []
+
+    class Client:
+        async def get_messages(self, peer, ids):
+            return stored
+
+    async def callback(old, data):
+        nonlocal stored
+        calls.append(data)
+        stored = message(101, text, ["К", "О"])
+        stored.buttons[0][0].data = f"token-{len(calls)}:game:K".encode()
+        raise CallbackDataInvalid("DATA_INVALID")
+
+    driver.client = Client()
+    driver.callback = callback
+    with pytest.raises(AssertionError, match="DATA_INVALID"):
+        await driver.click(label="К")
+    assert len(calls) == 4
 
 
 def test_artifact_journal_redacts_exact_secrets_and_tokens(tmp_path):

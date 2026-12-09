@@ -202,13 +202,19 @@ def assert_scene(message, scene_id):
     assert all(button.data for button in buttons(message))
 
 
+class CallbackDataInvalid(RuntimeError):
+    """Telegram rejected a callback before it reached the bot."""
+
+
 class Player:
-    def __init__(self, client, peer, role, journal, action_interval=1.2):
+    def __init__(self, client, peer, role, journal, action_interval=1.2,
+                 readback_interval=2.0):
         self.client = client
         self.peer = peer
         self.role = role
         self.journal = journal
         self.action_interval = action_interval
+        self.readback_interval = readback_interval
         self.last_action = 0.0
         self.records = deque(maxlen=400)
         self.messages = {}
@@ -234,13 +240,17 @@ class Player:
         self.handlers.clear()
 
     async def observe(self, event):
-        message = event.message
+        self.record(event.message)
+
+    def record(self, message, *, source="update"):
         if message.id <= self.floor:
             return
         self.serial += 1
         self.messages[message.id] = message
         self.records.append((self.serial, message))
         self.journal.write(f"{self.role} <- " + json.dumps({
+            "id": message.id,
+            "source": source,
             "text": message.raw_text,
             "buttons": [button.text for button in buttons(message)],
         }, ensure_ascii=False))
@@ -252,8 +262,9 @@ class Player:
             await asyncio.sleep(delay)
         self.last_action = time.monotonic()
 
-    async def wait(self, predicate, *, after=0, timeout=35):
+    async def wait(self, predicate, *, after=0, timeout=35, read_message_id=None):
         deadline = time.monotonic() + timeout
+        next_readback = time.monotonic() + self.readback_interval
         while True:
             # Clear before inspection: an update arriving afterwards cannot be lost.
             self.changed.clear()
@@ -264,13 +275,28 @@ class Player:
                     return message
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise AssertionError(f"{self.role}: Telegram response timed out after {timeout}s")
+                last = self.messages.get(read_message_id) if read_message_id else None
+                if last is None:
+                    last = next((m for serial, m in reversed(self.records) if serial > after), None)
+                detail = f"; last message {last.id}: {last.raw_text[:200]!r}" if last else ""
+                raise AssertionError(self.journal.redact(
+                    f"{self.role}: Telegram response timed out after {timeout}s{detail}"
+                ))
+            delay = remaining
+            if read_message_id is not None:
+                delay = min(delay, max(0, next_readback - time.monotonic()))
             try:
-                await asyncio.wait_for(self.changed.wait(), remaining)
+                await asyncio.wait_for(self.changed.wait(), delay)
             except asyncio.TimeoutError:
-                raise AssertionError(
-                    f"{self.role}: Telegram response timed out after {timeout}s"
-                ) from None
+                if read_message_id is not None:
+                    snapshot = await self.client.get_messages(self.peer, ids=read_message_id)
+                    assert snapshot is not None, "The active game message disappeared"
+                    previous = self.messages.get(read_message_id)
+                    if previous is None or signature(snapshot) != signature(previous):
+                        # A missing MTProto edit event must not hide a delivered view.
+                        # This reads the UI only; it never replays an accepted action.
+                        self.record(snapshot, source="readback")
+                    next_readback = time.monotonic() + self.readback_interval
 
     async def command(self, command, predicate=None):
         await self.pace()
@@ -291,11 +317,15 @@ class Player:
         return message
 
     async def callback(self, message, data):
+        from telethon.errors import DataInvalidError
         from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
 
-        return await self.client(GetBotCallbackAnswerRequest(
-            peer=self.peer, msg_id=message.id, data=data,
-        ))
+        try:
+            return await self.client(GetBotCallbackAnswerRequest(
+                peer=self.peer, msg_id=message.id, data=data,
+            ))
+        except DataInvalidError:
+            raise CallbackDataInvalid("Telegram rejected callback data (DATA_INVALID)") from None
 
     async def click(self, *, number=None, label=None, predicate=None, timeout=35):
         for attempt in range(4):
@@ -311,33 +341,46 @@ class Player:
                 button = choices[number - 1]
             before = signature(message)
             mark = self.serial
-            self.journal.write(f"{self.role} -> click {button.text} (attempt {attempt + 1})")
-            answer = await self.callback(message, button.data)
-            if answer.message:
+            self.journal.write(
+                f"{self.role} -> click {button.text} (message {message.id}, attempt {attempt + 1})"
+            )
+            data_invalid = False
+            try:
+                answer = await self.callback(message, button.data)
+                rejection = answer.message
+            except CallbackDataInvalid as error:
+                if label is None or not message.raw_text.startswith("Пьяное Поле Чудес."):
+                    raise
+                data_invalid = True
+                rejection = str(error)
+            if rejection:
+                self.journal.write(f"{self.role}: callback rejected: {rejection}")
                 shuffled_during_click = (
                     label is not None
                     and message.raw_text.startswith("Пьяное Поле Чудес.")
-                    and "устарела" in answer.message
+                    and (data_invalid or "устарела" in rejection)
                 )
                 if not shuffled_during_click or attempt == 3:
-                    raise AssertionError(f"Unexpected callback rejection: {answer.message}")
+                    raise AssertionError(f"Unexpected callback rejection: {rejection}")
                 latest = await self.refresh()
                 if signature(latest) == before:
                     latest = await self.wait(
                         lambda m: m.id == message.id and signature(m) != before,
-                        after=mark, timeout=5,
+                        after=mark, timeout=5, read_message_id=message.id,
                     )
                 # Retry only an explicitly REJECTED click after a keyboard update.
                 # An accepted letter, a round transition or another error is never replayed.
                 assert latest.raw_text == message.raw_text, "Drunk input changed during a rejected click"
                 assert sorted(b.text for b in buttons(latest)) == sorted(b.text for b in choices)
-                assert next(b.data for b in buttons(latest) if b.text == label) != button.data
+                assert next(b.data for b in buttons(latest) if b.text == label) != button.data, (
+                    "Drunk callback data did not change after a rejected click"
+                )
                 self.journal.write(f"{self.role}: refresh shuffled keyboard and retry the same letter")
                 continue
             return await self.wait(
                 lambda response: signature(response) != before
                 and (predicate(response) if predicate else True),
-                after=mark, timeout=timeout,
+                after=mark, timeout=timeout, read_message_id=message.id,
             )
         raise AssertionError("Could not select an up-to-date Drunk button")
 

@@ -9,13 +9,13 @@ import pytest
 pytest.importorskip("telethon", reason="Optional dependency from requirements-eoe.txt")
 from telethon import TelegramClient
 from telethon.errors import (
-    FloodPremiumWaitError, FloodTestPhoneWaitError, FloodWaitError, PeerFloodError,
+    DataInvalidError, FloodPremiumWaitError, FloodTestPhoneWaitError, FloodWaitError, PeerFloodError,
     SlowModeWaitError,
 )
 from telethon.sessions import StringSession
 from telethon.tl import functions, types
 
-from eoe.support import Journal, Player
+from eoe.support import CallbackDataInvalid, Journal, Player
 from eoe.telegram_client import FloodWaitClient
 
 
@@ -164,3 +164,19 @@ async def test_command_response_timeout_starts_after_flood_wait(
 
     assert (await player.command("/start")).raw_text == "bot reply"
     assert order == ["rpc", ("sleep", 171), "rpc", ("response-timeout", 35)]
+
+
+async def test_callback_maps_data_invalid_without_blind_rpc_retries(base_rpc, sleep, tmp_path):
+    client = new_client()
+    player = Player(client, types.InputPeerUser(1, 2), "player1",
+                    Journal(tmp_path / "driver.log", []), action_interval=0)
+    base_rpc.side_effect = DataInvalidError(request=None)
+
+    with pytest.raises(CallbackDataInvalid, match="DATA_INVALID"):
+        await player.callback(SimpleNamespace(id=101), b"expired:game:K")
+
+    base_rpc.assert_awaited_once()
+    sleep.assert_not_awaited()
+    request = base_rpc.await_args.args[0]
+    assert isinstance(request, functions.messages.GetBotCallbackAnswerRequest)
+    assert request.msg_id == 101 and request.data == b"expired:game:K"
