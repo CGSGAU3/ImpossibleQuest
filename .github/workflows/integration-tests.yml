@@ -80,7 +80,7 @@ jobs:
           SYSTEM_TEST_BOT_TOKEN: ${{ secrets.SYSTEM_TEST_BOT_TOKEN }}
         run: |
           mkdir -p reports/eoe
-          python -m pytest tests/eoe --eoe -v --tb=short --junitxml=reports/eoe/junit.xml
+          python -m pytest tests/eoe --eoe -v --tb=short --log-cli-level=WARNING --junitxml=reports/eoe/junit.xml
       - name: Upload system-test results and sanitised logs
         if: always()
         uses: actions/upload-artifact@v7

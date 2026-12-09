@@ -77,17 +77,21 @@ def eoe_credentials(pytestconfig):
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
-async def eoe_accounts(eoe_credentials):
+async def eoe_accounts(eoe_credentials, pytestconfig):
     import aiohttp
     try:
-        from telethon import TelegramClient
         from telethon.sessions import StringSession
+        from .telegram_client import FloodWaitClient
     except ImportError:
         raise pytest.UsageError("Install requirements-eoe.txt before using --eoe") from None
 
     logging.getLogger("telethon").setLevel(logging.WARNING)
     credentials = eoe_credentials
     clients = []
+    flood_journal = Journal(
+        Path(pytestconfig.getoption("--eoe-artifacts")).resolve() / "flood-wait.log",
+        credentials.secret_values(),
+    )
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as http:
             async with http.get(
@@ -102,13 +106,24 @@ async def eoe_accounts(eoe_credentials):
         ids = set()
         peers = []
         for number, serialized in enumerate(credentials.sessions, 1):
-            client = TelegramClient(
+            def report_wait(seconds, rpc_name, account=number):
+                notice = (
+                    f"player{account}: Telegram FloodWait; waiting {seconds} s "
+                    f"before retrying {rpc_name}"
+                )
+                flood_journal.write(notice)
+                logging.getLogger("eoe.flood_wait").warning(notice)
+
+            client = FloodWaitClient(
                 StringSession(serialized), credentials.api_id, credentials.api_hash,
                 device_model=f"ImpossibleQuest EOE account {number}",
-                connection_retries=2, request_retries=2, flood_sleep_threshold=15,
+                timeout=10, connection_retries=2, request_retries=2,
+                on_flood_wait=report_wait,
             )
             clients.append(client)
-            await asyncio.wait_for(client.connect(), timeout=30)
+            # connect() also performs get_me/GetState RPCs. An outer 30-second
+            # timeout would cancel their legitimate FloodWait cooldown.
+            await client.connect()
             if not await client.is_user_authorized():
                 raise pytest.UsageError(f"TG_SESSION_{number} is no longer authorised")
             user = await client.get_me()
