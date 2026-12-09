@@ -18,6 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=8,<10", "pytest-asyncio>=0.24,<2"]
+eoe = ["pytest>=8,<10", "pytest-asyncio>=0.24,<2", "Telethon>=1.45,<2"]
 
 [tool.setuptools.packages.find]
 include = ["quest_bot*"]
@@ -34,4 +35,6 @@ markers = [
     "integration: cross-component scenarios from tests/integration/plan.json",
     "scenario(id): integration scenario ID from the test plan",
     "negative: negative integration scenario from the test plan",
+    "eoe: opt-in system scenarios through the real Telegram service",
+    "system_scenario(id): ST scenario ID from tests/eoe/plan.json",
 ]

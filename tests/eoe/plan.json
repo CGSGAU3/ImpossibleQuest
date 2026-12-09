@@ -1,0 +1,21 @@
+{
+  "version": "1.0",
+  "source": "План_системного_тестирования.pdf",
+  "scenarios": [
+    {"id": "ST-01", "title": "Начало игры и справка", "negative": false, "requirements": ["F_Tg_1", "F_Tg_3", "F_Tg_5", "F_Tg_6", "F_Tg_9"]},
+    {"id": "ST-02", "title": "Возвращение к сохраненному прохождению", "negative": false, "requirements": ["F_Tg_2", "F_End_28", "F_Sess_12"]},
+    {"id": "ST-03", "title": "Влияние решений на историю", "negative": false, "requirements": ["F_Tg_9", "F_Eng_17", "F_Flags_20"]},
+    {"id": "ST-04", "title": "Подтверждение нового прохождения", "negative": false, "requirements": ["F_Tg_10", "F_Tg_11", "F_Flags_22", "F_End_28"]},
+    {"id": "ST-05", "title": "Возврат к последнему чекпоинту", "negative": false, "requirements": ["F_CP_33", "F_CP_34", "F_CP_36"]},
+    {"id": "ST-06", "title": "Ограничения сохранения и загрузки", "negative": true, "requirements": ["F_CP_33", "F_CP_34"]},
+    {"id": "ST-07", "title": "Получение и просмотр концовок", "negative": false, "requirements": ["F_End_27", "F_End_28", "F_End_29"]},
+    {"id": "ST-08", "title": "Прохождение боя", "negative": false, "requirements": ["F_Battle_23", "F_Battle_24", "F_Battle_25", "F_Battle_26"]},
+    {"id": "ST-09", "title": "Пьяное Поле Чудес", "negative": false, "requirements": ["F_Mini_30", "F_Mini_31", "F_Drunk_37", "F_Drunk_38", "F_Drunk_41", "F_Drunk_42", "F_Drunk_43", "F_Drunk_44"]},
+    {"id": "ST-10", "title": "Lost: успешный ввод кода", "negative": false, "requirements": ["F_Lost_45", "F_Lost_46", "F_Lost_48"]},
+    {"id": "ST-11", "title": "Lost: неверный код и истечение времени", "negative": true, "requirements": ["F_Lost_47", "F_Lost_49", "F_Mini_31"]},
+    {"id": "ST-12", "title": "Ожидание помощи пять минут", "negative": false, "requirements": ["F_End_27", "F_Tg_9"]},
+    {"id": "ST-13", "title": "Секретная концовка", "negative": false, "requirements": ["F_End_27", "F_End_28", "F_End_29"]},
+    {"id": "ST-14", "title": "Независимые прохождения двух игроков", "negative": false, "requirements": ["F_Sess_12", "F_Sess_13", "F_CP_36"]},
+    {"id": "ST-15", "title": "Устаревшая кнопка и неизвестная команда", "negative": true, "requirements": ["F_Tg_4", "F_Tg_7"]}
+  ]
+}

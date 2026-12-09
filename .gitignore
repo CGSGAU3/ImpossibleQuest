@@ -234,3 +234,6 @@ __marimo__/
 *.sqlite3-journal
 .env.*
 reports/
+.secrets/
+*.session
+*.session-*
