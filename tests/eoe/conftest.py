@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import sys
@@ -9,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 
-from .support import BotProcess, Credentials, Journal, Player
+from .support import BotProcess, Credentials, Journal, Player, REQUIRED_SECRETS
 
 
 PLAN_PATH = Path(__file__).with_name("plan.json")
@@ -49,10 +50,26 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason="Real Telegram tests require --eoe"))
 
 
+def pytest_runtest_logreport(report):
+    """Make failures visible as GitHub annotations without exposing credentials."""
+    if (os.environ.get("GITHUB_ACTIONS") != "true" or not report.failed
+            or not report.nodeid.replace("\\", "/").startswith("tests/eoe/")):
+        return
+    details = report.longreprtext
+    values = sorted((os.environ.get(name, "") for name in REQUIRED_SECRETS), key=len, reverse=True)
+    for value in filter(None, values):
+        details = details.replace(value, "[REDACTED]")
+    details = re.sub(r"(?<!\d)\d{5,}:[A-Za-z0-9_-]{20,}\b", "[BOT_TOKEN]", details)
+
+    def escape(value):
+        return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+    title = escape(report.nodeid).replace(",", "%2C").replace(":", "%3A")
+    print(f"::error title={title}::{escape(details[-3500:])}")
+
+
 @pytest.fixture(scope="session")
 def eoe_credentials(pytestconfig):
-    import os
-
     try:
         return Credentials.read(os.environ, pytestconfig.getoption("--eoe-secrets-file"))
     except ValueError as error:

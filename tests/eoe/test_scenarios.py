@@ -231,7 +231,7 @@ async def test_st10_lost_correct_code_and_previous_friendship(eoe_bot, route, de
             response = await player.click(
                 label=number, predicate=lambda m, expected=entered: m.raw_text.endswith(expected),
             )
-            assert [b.text for b in buttons(response)] == code
+            assert {b.text for b in buttons(response)} == set(code)
 
 
 @pytest.mark.system_scenario("ST-11")
@@ -346,7 +346,7 @@ async def test_st15_old_callback_and_unknown_command_preserve_scene(eoe_bot):
 async def enter_lost(player):
     result = await player.click(number=1, predicate=lambda m: m.raw_text.startswith("Введите код."))
     assert result.raw_text.endswith("Введено: ")
-    assert [b.text for b in buttons(result)] == ["4", "8", "15", "16", "23", "42"]
+    assert {b.text for b in buttons(result)} == {"4", "8", "15", "16", "23", "42"}
     return result
 
 

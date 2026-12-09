@@ -82,6 +82,20 @@ async def test_driver_callback_ack_is_not_mistaken_for_the_edited_game(driver):
     assert result.raw_text == "destination"
 
 
+async def test_lost_entry_accepts_the_real_shuffled_keyboard():
+    from eoe.test_scenarios import enter_lost
+
+    shuffled = message(1, "Введите код. Осталось: 59 сек.\nВведено: ",
+                       ["42", "15", "4", "23", "8", "16"])
+
+    class Client:
+        async def click(self, **kwargs):
+            assert kwargs["predicate"](shuffled)
+            return shuffled
+
+    assert await enter_lost(Client()) is shuffled
+
+
 def test_artifact_journal_redacts_exact_secrets_and_tokens(tmp_path):
     journal = Journal(tmp_path / "trace.log", ["session-string", "a" * 32])
     journal.write("session-string " + "a" * 32 + " https://api.telegram.org/bot123456:" + "B" * 35 + "/getMe")
@@ -106,3 +120,18 @@ def test_credentials_repr_does_not_disclose_values():
     assert all(value not in repr(credentials) for value in env.values())
     with pytest.raises(ValueError, match="different"):
         Credentials.read({**env, "TG_SESSION_2": env["TG_SESSION_1"]})
+
+
+def test_ci_failure_annotation_masks_secrets_and_escapes_control_lines(monkeypatch, capsys):
+    from eoe.conftest import pytest_runtest_logreport
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("TG_SESSION_1", "private-session")
+    pytest_runtest_logreport(SimpleNamespace(
+        failed=True, nodeid="tests/eoe/test_scenarios.py::test_st01",
+        longreprtext="AssertionError: private-session\n::notice::untrusted",
+    ))
+    output = capsys.readouterr().out
+    assert "private-session" not in output
+    assert "[REDACTED]%0A::notice::untrusted" in output
+    assert output.count("\n") == 1
